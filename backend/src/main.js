@@ -13,7 +13,7 @@ export default async ({req,res,error}) => {
     async function db(path, method='GET', body) {
       const r = await fetch(base+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
       if(r.status===404 && method==='GET') return null;
-      if(!r.ok) throw new Error(`Database request failed: ${r.status}`);
+      if (!r.ok) {   const details = await r.text();   throw new Error(     `Database request failed: ${r.status} - ${details}`   ); }
       return r.json();
     }
     const store = {
