@@ -5,3 +5,5 @@
 
 .nickname-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #8884}.nickname-bar small,.nickname-bar strong{display:block}.nickname-bar small{opacity:.7;font-size:11px}.nickname-bar strong{overflow-wrap:anywhere}.nickname-bar button{padding:6px 12px}.chat #messages .system-message{text-align:center;font-size:12px;opacity:.65;font-style:italic;padding:8px 4px;overflow-wrap:anywhere}
  
+
+.controls{flex-wrap:wrap}.controls #seek{flex-basis:40%}.controls #volume{flex:0 1 100px}.controls button{padding:8px 10px}#upload-box,#calls{margin-top:20px}#upload-progress{width:100%;margin-top:8px}#call-videos{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}#call-videos video{width:100%;background:#080808;border-radius:8px}.screen:fullscreen{width:100%;height:100%;border:0;border-radius:0}

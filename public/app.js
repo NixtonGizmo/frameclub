@@ -25,6 +25,8 @@ $('edit-name').onclick = async () => {
     $('nickname').textContent = nickname;
   } catch (error) { notice(error.message); }
 };
+let personalVolume = Number(localStorage.getItem(prefix+'volume') ?? 75);
+let personalMuted = sessionStorage.getItem(prefix+'muted') === 'true';
 let state, media, youtube, youtubeReady, loaded, lastChat, polling = false, pending = false;
 let clockOffset = 0, serverTime = 0, noticeTimer;
 const video = $('video');
@@ -121,6 +123,7 @@ function youtubeAPI() {
   return youtubeReady;
 }
 const native = {
+  volume: (v,m) => {video.volume=v/100;video.muted=m;},
   time: () => video.currentTime, duration: () => video.duration,
   seek: seconds => { video.currentTime = seconds; },
   playing: () => !video.paused && !video.ended,
@@ -139,10 +142,10 @@ async function loadMedia(source, key) {
   video.hidden = source?.type !== 'file';
   $('youtube-box').hidden = source?.type !== 'youtube';
   $('controls').hidden = !source;
-  $('mute').textContent = hostKey ? 'Mute' : 'Unmute';
+  $('mute').textContent = personalMuted ? 'Unmute' : 'Mute';
   if (!source) return;
   if (source.type === 'file') {
-    video.muted = !hostKey;
+    video.muted = personalMuted; video.volume = personalVolume/100;
     video.src = source.value;
     media = native;
     sync(true);
@@ -159,8 +162,9 @@ async function loadMedia(source, key) {
       onReady(event) {
         if (key !== loaded) return;
         const player = event.target;
-        if (!hostKey) player.mute();
+        player.setVolume(personalVolume); if (personalMuted) player.mute(); else player.unMute();
         media = {
+          volume: (v,m) => {player.setVolume(v);if(m)player.mute();else player.unMute();},
           time: () => player.getCurrentTime(), duration: () => player.getDuration(),
           seek: seconds => player.seekTo(seconds, true),
           playing: () => [1,3].includes(player.getPlayerState()),
@@ -190,6 +194,7 @@ function render(next) {
   if (state && next.version < state.version) return;
   const changed = state?.updated !== next.updated || state?.playing !== next.playing || state?.position !== next.position;
   state = next;
+  if(typeof callUpdate==='function') callUpdate(next).catch(e=>notice(e.message));
   renderChat(next.messages);
   const key = JSON.stringify(next.video);
   if (key !== loaded) {
@@ -222,7 +227,7 @@ async function poll() {
   } finally { polling = false; }
 }
 async function action(body) {
-  render(await api(roomPath, {...body, hostKey}));
+  render(await api(roomPath, {...body, participant, hostKey}));
 }
 $('source-form').onsubmit = async event => {
   event.preventDefault();
@@ -246,10 +251,10 @@ $('chat-form').onsubmit = async event => {
   } catch (error) { notice(error.message); }
   finally { button.disabled = false; }
 };
-async function playback(playing, position) {
+async function playback(playing, position, intent) {
   if (!hostKey || !media || pending) return;
   pending = true;
-  try { await action({action:'playback', playing, position}); }
+  try { await action({action:'playback', playing, position, intent}); }
   catch (error) { setStatus(error.message); sync(true); }
   finally { pending = false; }
 }
@@ -264,9 +269,22 @@ $('play').onclick = () => {
   playback(!state.playing, time);
 };
 $('seek').onchange = () => playback(state.playing, Number($('seek').value));
-$('mute').onclick = () => {
-  if (media) $('mute').textContent = media.mute() ? 'Unmute' : 'Mute';
-};
+function applyVolume(){
+  media?.volume(personalVolume,personalMuted);
+  $('volume').value=personalVolume;
+  $('volume-label').textContent=personalVolume+'%';
+  $('mute').textContent=personalMuted?'Unmute':'Mute';
+}
+$('volume').oninput=()=>{personalVolume=Number($('volume').value);personalMuted=false;localStorage.setItem(prefix+'volume',personalVolume);sessionStorage.setItem(prefix+'muted',false);applyVolume();};
+$('mute').onclick=()=>{personalMuted=!personalMuted;sessionStorage.setItem(prefix+'muted',personalMuted);applyVolume();};
+applyVolume();
+$('sync').onclick=async()=>{try{render(await api(roomPath));sync(true);notice('Synced to room');}catch(e){notice(e.message);}};
+$('fullscreen').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else if($('screen').requestFullscreen)await $('screen').requestFullscreen();else if(!video.hidden&&video.webkitEnterFullscreen)video.webkitEnterFullscreen();else notice('Fullscreen unavailable');}catch(e){notice(e.message);}};
+for(const [id,delta] of [['back',-10],['forward',10]]) $(id).onclick=()=>{if(media&&state)playback(state.playing,Math.max(0,Math.min(media.duration()||86400,media.time()+delta)),delta>0?'forward':'back');};
+$('stop').onclick=()=>playback(false,0,'stop');
+for(const id of ['back','forward','stop']) $(id).hidden=!hostKey;
+$('upload-box').hidden=!hostKey;
+$('upload-go').onclick=async()=>{const file=$('upload').files[0];if(!file)return notice('Select a video');if(file.size>20*1024*1024)return notice('Maximum 20 MB');const xhr=new XMLHttpRequest();$('upload-go').disabled=true;const form=file;xhr.open('POST','https://frameclub-api.sgp.appwrite.run/api/upload/'+encodeURIComponent(roomId));xhr.setRequestHeader('x-frameclub-host',hostKey);xhr.setRequestHeader('Content-Type',file.type); xhr.upload.onprogress=e=>{if(e.lengthComputable)$('upload-progress').value=e.loaded/e.total*100;};xhr.onload=async()=>{try{const data=JSON.parse(xhr.responseText);if(xhr.status>=400)throw Error(data.error||'Upload failed');await action({action:'load',source:data.url});notice('Video uploaded');}catch(e){notice(e.message);}finally{$('upload-go').disabled=false;}};xhr.onerror=()=>{$('upload-go').disabled=false;notice('Upload failed');};xhr.send(form);};
 const formatTime = seconds => Math.floor(seconds/60) + ':' + String(Math.floor(seconds%60)).padStart(2,'0');
 let timer;
 if (roomId) {
@@ -290,3 +308,42 @@ if (roomId) {
     if (hostKey && state.playing && length && current >= length - .15 && !media.playing()) playback(false, length);
   }, 250);
 }
+
+// Small invite-only WebRTC mesh. Media is never enabled automatically.
+let inCall=false, callBusy=false, callTimer, micTrack, cameraTrack, shareTrack;
+const peers=new Map(), seenSignals=new Set();
+const iceServers=[{urls:'stun:stun.l.google.com:19302'}];
+async function signal(to,data){await action({action:'call',to,signal:data});}
+function closePeer(id){const p=peers.get(id);if(p){p.pc.close();p.element.remove();peers.delete(id);}}
+function makePeer(id){
+ const pc=new RTCPeerConnection({iceServers});
+ const element=document.createElement('video');element.autoplay=true;element.playsInline=true;element.controls=true;
+ const stream=new MediaStream();element.srcObject=stream;$('call-videos').append(element);
+ const audio=pc.addTransceiver('audio',{direction:'sendrecv'}).sender;
+ const visual=pc.addTransceiver('video',{direction:'sendrecv'}).sender;
+ const p={pc,element,audio,visual,queue:[]};peers.set(id,p);
+ audio.replaceTrack(micTrack||null);visual.replaceTrack(shareTrack||cameraTrack||null);
+ pc.ontrack=e=>{stream.addTrack(e.track);element.play().catch(()=>{});};
+ pc.onicecandidate=e=>{if(e.candidate&&inCall)signal(id,{candidate:e.candidate.toJSON()}).catch(()=>{});};
+ return p;
+}
+async function callUpdate(next){
+ if(!inCall||callBusy)return;callBusy=true;
+ try{
+ const ids=Object.keys(next.calls||{}).filter(id=>id!==participant&&Date.now()+clockOffset-next.calls[id]<25000);
+ for(const id of peers.keys())if(!ids.includes(id))closePeer(id);
+ for(const id of ids)if(!peers.has(id)&&participant<id){const p=makePeer(id);await p.pc.setLocalDescription(await p.pc.createOffer());await signal(id,{description:p.pc.localDescription.toJSON()});}
+ for(const s of next.signals||[]){if(s.to!==participant||seenSignals.has(s.id)||!ids.includes(s.from))continue;seenSignals.add(s.id);const p=peers.get(s.from)||makePeer(s.from);
+ if(s.data.description){await p.pc.setRemoteDescription(s.data.description);for(const c of p.queue)await p.pc.addIceCandidate(c);p.queue=[];if(s.data.description.type==='offer'){await p.pc.setLocalDescription(await p.pc.createAnswer());await signal(s.from,{description:p.pc.localDescription.toJSON()});}}
+ else if(s.data.candidate){if(p.pc.remoteDescription)await p.pc.addIceCandidate(s.data.candidate);else p.queue.push(s.data.candidate);}}
+ }finally{callBusy=false;}
+}
+function callButtons(){ $('call-join').disabled=inCall;for(const id of ['call-mic','call-camera','call-share','call-leave'])$(id).disabled=!inCall;$('call-mic').textContent=micTrack?'Mic on':'Mic off';$('call-camera').textContent=cameraTrack?'Camera on':'Camera off';$('call-share').textContent=shareTrack?'Stop sharing':'Share screen';}
+async function replaceTracks(){for(const p of peers.values()){await p.audio.replaceTrack(micTrack||null);await p.visual.replaceTrack(shareTrack||cameraTrack||null);}callButtons();}
+$('call-join').onclick=async()=>{try{if(!announced)throw Error('Wait until room connects');inCall=true;await action({action:'call'});callTimer=setInterval(()=>action({action:'call'}).catch(e=>notice(e.message)),8000);callButtons();}catch(e){inCall=false;notice(e.message);callButtons();}};
+$('call-mic').onclick=async()=>{try{if(micTrack){micTrack.stop();micTrack=null;}else micTrack=(await navigator.mediaDevices.getUserMedia({audio:true})).getAudioTracks()[0];await replaceTracks();}catch(e){notice(e.message);}};
+$('call-camera').onclick=async()=>{try{if(cameraTrack){cameraTrack.stop();cameraTrack=null;}else cameraTrack=(await navigator.mediaDevices.getUserMedia({video:true})).getVideoTracks()[0];await replaceTracks();}catch(e){notice(e.message);}};
+$('call-share').onclick=async()=>{try{if(shareTrack){shareTrack.stop();shareTrack=null;}else{const stream=await navigator.mediaDevices.getDisplayMedia({video:true});shareTrack=stream.getVideoTracks()[0];shareTrack.onended=()=>{shareTrack=null;replaceTracks();};}await replaceTracks();}catch(e){notice(e.message);}};
+function endCall(){inCall=false;clearInterval(callTimer);for(const t of [micTrack,cameraTrack,shareTrack])t?.stop();micTrack=cameraTrack=shareTrack=null;for(const id of peers.keys())closePeer(id);callButtons();}
+$('call-leave').onclick=()=>{endCall();action({action:'call',leave:true}).catch(()=>{});};
+window.addEventListener('pagehide',endCall);

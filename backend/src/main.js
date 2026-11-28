@@ -38,7 +38,7 @@ export default async ({ req, res, log, error }) => {
   const cors = {
     'access-control-allow-origin': origin || 'null',
     'access-control-allow-methods': 'GET, POST, OPTIONS',
-    'access-control-allow-headers': 'Content-Type',
+    'access-control-allow-headers': 'Content-Type, x-frameclub-host',
     'access-control-max-age': '86400',
     'vary': 'Origin',
     'cache-control': 'no-store'
@@ -69,7 +69,7 @@ export default async ({ req, res, log, error }) => {
         status: 'online',
         service: 'Frameclub API',
         message: 'Backend is working',
-        version: '2.0.0'
+        version: '3.0.0'
       }, 200, cors);
     }
 
@@ -262,6 +262,24 @@ export default async ({ req, res, log, error }) => {
     // ==========================================
     // ROOM API HANDLER
     // ==========================================
+
+    const upload = /^\/api\/upload\/([a-f0-9]{24})$/.exec(path);
+    if (method === 'POST' && upload) {
+      const row = await store.read(upload[1]);
+      if (!row || row.hostKey !== req.headers['x-frameclub-host']) return res.json({error:'Host required'},403,cors);
+      const mime = req.headers['content-type'];
+      if (!['video/mp4','video/webm'].includes(mime)) return res.json({error:'Unsupported video'},400,cors);
+      const bytes = req.bodyBinary;
+      if (!bytes || !bytes.length || bytes.length > 20*1024*1024) return res.json({error:'Invalid upload size'},400,cors);
+      const bucket = process.env.BUCKET_ID || 'videos';
+      const id = crypto.randomUUID().replaceAll('-','');
+      const form = new FormData();
+      form.append('fileId',id);
+      form.append('file',new Blob([bytes],{type:mime}),id+(mime==='video/mp4'?'.mp4':'.webm'));
+      const r = await fetch(`${endpoint}/storage/buckets/${encodeURIComponent(bucket)}/files`,{method:'POST',headers:{'x-appwrite-project':projectId,'x-appwrite-key':apiKey},body:form});
+      if(!r.ok) throw Error(`Storage upload failed: ${r.status} ${await r.text()}`);
+      return res.json({url:`${endpoint}/storage/buckets/${encodeURIComponent(bucket)}/files/${id}/view?project=${encodeURIComponent(projectId)}`},201,cors);
+    }
 
     const url = new URL(
       path,

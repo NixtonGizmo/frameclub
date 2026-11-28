@@ -7,6 +7,7 @@ const validCode = /^[a-f0-9]{24}$/;
 const token = () => crypto.randomUUID().replaceAll('-', '').slice(0, 24);
 const blank = () => ({video: null, playing: false, position: 0, updated: Date.now(), messages: []});
 
+function activity(state,body,text){const name=state.participants?.[body.participant]||'Host';state.messages=[...state.messages.slice(-79),{id:token(),kind:'system',text:`${name} ${text}`}];}
 function parseVideo(value) {
   if (typeof value !== 'string' || value.length > 2048) return null;
   try {
@@ -17,7 +18,7 @@ function parseVideo(value) {
         url.searchParams.get('v') || /^\/(?:embed|shorts|live)\/([^/]+)$/.exec(url.pathname)?.[1];
       return /^[A-Za-z0-9_-]{11}$/.test(id || '') ? {type: 'youtube', value: id} : null;
     }
-    return /\.(mp4|webm|ogv)$/i.test(url.pathname) ? {type: 'file', value: url.href} : null;
+    return (/\.(mp4|webm|ogv)$/i.test(url.pathname) || (/\.appwrite\.io$/.test(url.hostname) && /\/storage\/buckets\/[^/]+\/files\/[^/]+\/view$/.test(url.pathname))) ? {type: 'file', value: url.href} : null;
   } catch {
     return null;
   }
@@ -46,7 +47,7 @@ export async function roomAPI(request, store) {
   let body;
   try {
     const raw = await request.text();
-    if (raw.length > 4096) return fail('Request too large.', 413);
+    if (raw.length > 24000) return fail('Request too large.', 413);
     body = JSON.parse(raw);
   } catch {
     return fail('Invalid request.');
@@ -68,6 +69,22 @@ export async function roomAPI(request, store) {
       state.participants[id] = name;
       const text = previous ? `${previous} changed their name to ${name}` : `${name} joined the room`;
       state.messages = [...state.messages.slice(-79), {id:token(), kind:'system', text}];
+    } else if (body.action === 'call') {
+      const id=body.participant;
+      if(!state.participants?.[id]) return fail('Join first');
+      state.calls ||= {}; state.signals ||= [];
+      const now=Date.now();
+      for(const key of Object.keys(state.calls)) if(now-state.calls[key]>25000) delete state.calls[key];
+      state.signals=state.signals.filter(x=>now-x.at<30000).slice(-24);
+      if(body.leave) delete state.calls[id];
+      else {
+        if(!state.calls[id] && Object.keys(state.calls).length>=4) return fail('Call is full',409);
+        state.calls[id]=now;
+        if(body.signal && state.calls[body.to]) {
+          if(JSON.stringify(body.signal).length>16000) return fail('Signal too large');
+          state.signals.push({id:token(),from:id,to:body.to,data:body.signal,at:now});
+        }
+      }
     } else if (body.action === 'message') {
       const message = typeof body.text === 'string' ? body.text.trim() : '';
       const name = typeof body.name === 'string' ? body.name.trim().slice(0, 24) : '';
@@ -79,9 +96,15 @@ export async function roomAPI(request, store) {
         const video = parseVideo(body.source);
         if (!video) return fail('Use an HTTPS YouTube, MP4, WebM, or OGV link.');
         Object.assign(state, {video, playing: false, position: 0, updated: Date.now()});
+        activity(state, body, 'changed the video');
       } else if (body.action === 'playback' && state.video) {
         if (!Number.isFinite(body.position) || body.position < 0 || body.position > 86400 ||
           typeof body.playing !== 'boolean') return fail('Invalid playback position.');
+        const old = state.position + (state.playing ? Math.max(0,(Date.now()-state.updated)/1000):0);
+        const delta = Math.round(body.position-old);
+        if(body.intent==='stop') activity(state,body,'stopped the video');
+        else if(Math.abs(delta)>=2) activity(state,body,`skipped ${delta>0?'forward':'backward'} ${Math.abs(delta)} seconds`);
+        if(body.intent!=='stop' && state.playing!==body.playing) activity(state,body,body.playing?'resumed the video':'paused the video');
         Object.assign(state, {playing: body.playing, position: body.position, updated: Date.now()});
       } else {
         return fail('Unknown room action.');
