@@ -1,30 +1,315 @@
+
 import { roomAPI } from './room-api.mjs';
 
-export default async ({req,res,error}) => {
-  const origin = process.env.FRONTEND_ORIGIN;
+export default async ({ req, res, log, error }) => {
+
+  // ==========================================
+  // CONFIGURATION
+  // ==========================================
+
+  const origin = (process.env.FRONTEND_ORIGIN || '')
+    .replace(/\/+$/, '');
+
   const incoming = req.headers['origin'];
-  const cors = {'access-control-allow-origin': origin || 'null','access-control-allow-methods':'GET, POST, OPTIONS','access-control-allow-headers':'Content-Type','vary':'Origin','cache-control':'no-store'};
-  if (incoming && incoming !== origin) return res.json({error:'Origin not allowed'},403,cors);
-  if (req.method === 'OPTIONS') return res.text('',204,cors);
+
+  const databaseId =
+    process.env.DATABASE_ID || 'frameclub';
+
+  const tableId =
+    process.env.TABLE_ID || 'rooms';
+
+  const endpoint = (
+    process.env.APPWRITE_FUNCTION_API_ENDPOINT || ''
+  ).replace(/\/+$/, '');
+
+  const projectId =
+    process.env.APPWRITE_FUNCTION_PROJECT_ID;
+
+  const apiKey = req.headers['x-appwrite-key'];
+
+  const method = (req.method || 'GET').toUpperCase();
+
+  const path = req.path || '/';
+
+  // ==========================================
+  // CORS
+  // ==========================================
+
+  const cors = {
+    'access-control-allow-origin': origin || 'null',
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-headers': 'Content-Type',
+    'access-control-max-age': '86400',
+    'vary': 'Origin',
+    'cache-control': 'no-store'
+  };
+
+  if (incoming && incoming !== origin) {
+    return res.json({
+      error: 'Origin not allowed'
+    }, 403, cors);
+  }
+
+  if (method === 'OPTIONS') {
+    return res.text('', 204, cors);
+  }
+
+  // ==========================================
+  // MAIN BACKEND
+  // ==========================================
+
   try {
-    const endpoint = process.env.APPWRITE_FUNCTION_API_ENDPOINT.replace(/\/$/,'');
-    const base = `${endpoint}/tablesdb/${encodeURIComponent(process.env.DATABASE_ID || 'frameclub')}/tables/${encodeURIComponent(process.env.TABLE_ID || 'rooms')}/rows`;
-    const headers = {'content-type':'application/json','x-appwrite-project':process.env.APPWRITE_FUNCTION_PROJECT_ID,'x-appwrite-key':req.headers['x-appwrite-key']};
-    async function db(path, method='GET', body) {
-      const r = await fetch(base+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
-      if(r.status===404 && method==='GET') return null;
-      if (!r.ok) {   const details = await r.text();   throw new Error(     `Database request failed: ${r.status} - ${details}`   ); }
-      return r.json();
+
+    log(`${method} ${path}`);
+
+    // Health check
+
+    if (method === 'GET' && path === '/') {
+      return res.json({
+        status: 'online',
+        service: 'Frameclub API',
+        message: 'Backend is working',
+        version: '2.0.0'
+      }, 200, cors);
     }
-    const store = {
-      async create(code,hostKey,state){ await db('','POST',{rowId:code,data:{hostKey,state:JSON.stringify(state),version:0,touched:Date.now()}}); },
-      async read(code){ const row=await db('/'+code); return row && Date.now()-row.touched<=86400000 ? {...row,state:JSON.parse(row.state)} : null; },
-      async update(code,version,state){ const row=await this.read(code); if(!row || row.version!==version) return false; await db('/'+code,'PATCH',{data:{state:JSON.stringify(state),version:version+1,touched:Date.now()}}); return true; }
+
+    // Validate environment variables
+
+    if (!endpoint) {
+      throw new Error(
+        'APPWRITE_FUNCTION_API_ENDPOINT is missing'
+      );
+    }
+
+    if (!projectId) {
+      throw new Error(
+        'APPWRITE_FUNCTION_PROJECT_ID is missing'
+      );
+    }
+
+    if (!apiKey) {
+      throw new Error(
+        'Appwrite dynamic API key is missing'
+      );
+    }
+
+    // ==========================================
+    // DATABASE CONFIGURATION
+    // ==========================================
+
+    const base =
+      `${endpoint}/tablesdb/` +
+      `${encodeURIComponent(databaseId)}/tables/` +
+      `${encodeURIComponent(tableId)}/rows`;
+
+    const headers = {
+      'content-type': 'application/json',
+      'x-appwrite-project': projectId,
+      'x-appwrite-key': apiKey
     };
-    const url = new URL(req.path || '/', origin || 'https://frameclub.invalid');
-    const options = {method:req.method};
-    if(req.method==='POST') options.body=req.bodyText || JSON.stringify(req.bodyJson || {});
-    const result=await roomAPI(new Request(url,options),store);
-    return res.json(await result.json(),result.status,cors);
-  } catch(e){ error(String(e.message)); return res.json({error:'Backend request failed'},500,cors); }
+
+    // ==========================================
+    // DATABASE REQUEST HANDLER
+    // ==========================================
+
+    async function db(
+      dbPath = '',
+      dbMethod = 'GET',
+      body
+    ) {
+
+      log(`Database request: ${dbMethod}`);
+
+      const response = await fetch(base + dbPath, {
+        method: dbMethod,
+        headers,
+        body: body === undefined
+          ? undefined
+          : JSON.stringify(body)
+      });
+
+      const raw = await response.text();
+
+      let data;
+
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        data = raw;
+      }
+
+      log(`Database status: ${response.status}`);
+
+      if (
+        response.status === 404 &&
+        dbMethod === 'GET' &&
+        data?.type === 'row_not_found'
+      ) {
+        return null;
+      }
+
+      if (!response.ok) {
+
+        const details =
+          typeof data === 'object'
+            ? `${data.type || 'unknown_error'}: ${data.message || ''}`
+            : String(data).slice(0, 500);
+
+        throw new Error(
+          `Database request failed: ` +
+          `${response.status} - ${details}`
+        );
+      }
+
+      return data;
+    }
+
+    // ==========================================
+    // DATABASE HEALTH CHECK
+    // ==========================================
+
+    if (method === 'GET' && path === '/health') {
+
+      await db('?queries%5B%5D=' +
+        encodeURIComponent(
+          JSON.stringify({
+            method: 'limit',
+            values: [1]
+          })
+        )
+      );
+
+      return res.json({
+        status: 'online',
+        database: 'connected',
+        service: 'Frameclub API'
+      }, 200, cors);
+    }
+
+    // ==========================================
+    // ROOM STORAGE
+    // ==========================================
+
+    const store = {
+
+      // Create room
+
+      async create(code, hostKey, state) {
+
+        await db('', 'POST', {
+          rowId: code,
+          data: {
+            hostKey: hostKey,
+            state: JSON.stringify(state),
+            version: 0,
+            touched: Date.now()
+          }
+        });
+
+        log('Room created successfully');
+      },
+
+      // Read room
+
+      async read(code) {
+
+        const row = await db(
+          '/' + encodeURIComponent(code)
+        );
+
+        if (!row) {
+          return null;
+        }
+
+        // Room expires after 24 hours
+
+        if (Date.now() - row.touched > 86400000) {
+          return null;
+        }
+
+        return {
+          ...row,
+          state: JSON.parse(row.state)
+        };
+      },
+
+      // Update room
+
+      async update(code, version, state) {
+
+        const row = await this.read(code);
+
+        if (!row || row.version !== version) {
+          return false;
+        }
+
+        await db(
+          '/' + encodeURIComponent(code),
+          'PATCH',
+          {
+            data: {
+              state: JSON.stringify(state),
+              version: version + 1,
+              touched: Date.now()
+            }
+          }
+        );
+
+        return true;
+      }
+    };
+
+    // ==========================================
+    // ROOM API HANDLER
+    // ==========================================
+
+    const url = new URL(
+      path,
+      'https://frameclub.invalid'
+    );
+
+    const options = {
+      method,
+      headers: {
+        'content-type': 'application/json'
+      }
+    };
+
+    if (method === 'POST') {
+      options.body =
+        req.bodyText ||
+        JSON.stringify(req.bodyJson || {});
+    }
+
+    const result = await roomAPI(
+      new Request(url, options),
+      store
+    );
+
+    const resultBody = await result.json();
+
+    log(`API response status: ${result.status}`);
+
+    return res.json(
+      resultBody,
+      result.status,
+      cors
+    );
+
+  } catch (e) {
+
+    // Detailed errors are visible in Appwrite logs.
+
+    error(`Frameclub Error: ${e.message}`);
+
+    if (e.stack) {
+      error(e.stack);
+    }
+
+    // Do not expose internal database details publicly.
+
+    return res.json({
+      error: 'Backend request failed'
+    }, 500, cors);
+  }
 };
