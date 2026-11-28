@@ -1,6 +1,7 @@
 const json = (data, status = 200) => Response.json(data, {
   status, headers: {'Cache-Control': 'no-store'}
-});
+}); 
+const visible = state => { const {participants, ...rest} = state; return rest; };
 const fail = (message, status = 400) => json({error: message}, status);
 const validCode = /^[a-f0-9]{24}$/;
 const token = () => crypto.randomUUID().replaceAll('-', '').slice(0, 24);
@@ -39,7 +40,7 @@ export async function roomAPI(request, store) {
   const code = match[1];
   if (request.method === 'GET') {
     const row = await store.read(code);
-    return row ? json({...row.state, version: row.version, now: Date.now()}) : fail('Room not found or expired.', 404);
+    return row ? json({...visible(row.state), version: row.version, now: Date.now()}) : fail('Room not found or expired.', 404);
   }
   if (!write) return fail('Method not allowed.', 405);
   let body;
@@ -55,11 +56,23 @@ export async function roomAPI(request, store) {
     const row = await store.read(code);
     if (!row) return fail('Room not found or expired.', 404);
     const state = row.state;
-    if (body.action === 'message') {
+    if (body.action === 'join' || body.action === 'rename') {
+      const id = body.participant;
+      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id) || !name || name.length > 24) return fail('Invalid username or participant.');
+      state.participants ||= {};
+      const previous = state.participants[id];
+      if (body.action === 'rename' && !previous) return fail('Join the room first.');
+      if (previous && (body.action === 'join' || previous === name)) return json({...visible(state), version:row.version, now:Date.now()});
+      if (!previous && Object.keys(state.participants).length >= 200) return fail('Room participant limit reached.', 409);
+      state.participants[id] = name;
+      const text = previous ? `${previous} changed their name to ${name}` : `${name} joined the room`;
+      state.messages = [...state.messages.slice(-79), {id:token(), kind:'system', text}];
+    } else if (body.action === 'message') {
       const message = typeof body.text === 'string' ? body.text.trim() : '';
       const name = typeof body.name === 'string' ? body.name.trim().slice(0, 24) : '';
       if (!message || message.length > 300) return fail('Enter a message of up to 300 characters.');
-      state.messages = [...state.messages.slice(-79), {id: token(), name: name || 'Guest', text: message}];
+      state.messages = [...state.messages.slice(-79), {id: token(), name: (typeof body.participant === 'string' && /^[a-f0-9-]{36}$/.test(body.participant) && state.participants?.[body.participant]) || name || 'Guest', text: message}];
     } else {
       if (body.hostKey !== row.hostKey) return fail('Only the room host can control playback.', 403);
       if (body.action === 'load') {
@@ -74,7 +87,7 @@ export async function roomAPI(request, store) {
         return fail('Unknown room action.');
       }
     }
-    if (await store.update(code, row.version, state)) return json({...state, version: row.version + 1, now: Date.now()});
+    if (await store.update(code, row.version, state)) return json({...visible(state), version: row.version + 1, now: Date.now()});
   }
   return fail('The room is busy. Please try again.', 409);
 }
