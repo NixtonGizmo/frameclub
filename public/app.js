@@ -20,7 +20,7 @@ function notice(message) {
 async function api(path, body) {
   const options = body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {};
   const start = Date.now();
-  const response = await fetch(path, options);
+  const response = await fetch(   'https://frameclub-api.sgp.appwrite.run' + path,   options );
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.error || 'Request failed.'), {status:response.status});
   if (data.now && data.now >= serverTime) {
