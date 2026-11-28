@@ -1,10 +1,30 @@
 const $ = id => document.getElementById(id);
 const roomId = new URLSearchParams(location.search).get('room');
 const roomPath = '/api/rooms/' + encodeURIComponent(roomId || '');
-const prefix = 'frameclub:';
+const prefix = 'frameclub:'; 
 const hostKey = roomId && localStorage.getItem(prefix + roomId);
-const nickname = hostKey ? 'Host' : 'Guest ' + (sessionStorage.getItem(prefix + 'guest') || Math.random().toString(36).slice(2,6).toUpperCase());
-if (!hostKey) sessionStorage.setItem(prefix + 'guest', nickname.slice(6));
+const nameKey = prefix + 'nickname';
+const pick = values => values[Math.floor(Math.random()*values.length)];
+let nickname = sessionStorage.getItem(nameKey) || pick(['Blue','Moon','Sunny','Silver','Golden','Quiet']) + pick(['Fox','Bear','Owl','Panda','Wolf','Otter']) + Math.floor(100+Math.random()*900);
+sessionStorage.setItem(nameKey, nickname);
+const participantKey = prefix + 'participant:' + roomId;
+const participant = sessionStorage.getItem(participantKey) || crypto.randomUUID();
+sessionStorage.setItem(participantKey, participant);
+let announced = false;
+$('nickname').textContent = nickname;
+$('edit-name').onclick = async () => {
+  const value = prompt('Choose your username (1–24 characters)', nickname);
+  if (value === null) return;
+  const next = value.trim();
+  if (!next || next.length > 24) return notice('Enter a name of 1–24 characters.');
+  if (next === nickname) return;
+  try {
+    await action({action:'rename', participant, name:next});
+    nickname = next;
+    sessionStorage.setItem(nameKey, nickname);
+    $('nickname').textContent = nickname;
+  } catch (error) { notice(error.message); }
+};
 let state, media, youtube, youtubeReady, loaded, lastChat, polling = false, pending = false;
 let clockOffset = 0, serverTime = 0, noticeTimer;
 const video = $('video');
@@ -20,7 +40,7 @@ function notice(message) {
 async function api(path, body) {
   const options = body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {};
   const start = Date.now();
-  const response = await fetch(   'https://frameclub-api.sgp.appwrite.run' + path,   options );
+  const response = await fetch('https://frameclub-api.sgp.appwrite.run' + path, options);
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.error || 'Request failed.'), {status:response.status});
   if (data.now && data.now >= serverTime) {
@@ -78,6 +98,11 @@ function renderChat(messages) {
   const list = $('messages');
   list.replaceChildren(...messages.map(message => {
     const row = document.createElement('li');
+    if (message.kind === 'system') {
+      row.className = 'system-message';
+      row.textContent = message.text;
+      return row;
+    }
     const name = document.createElement('strong');
     name.textContent = message.name;
     row.append(name, document.createTextNode(message.text));
@@ -178,6 +203,10 @@ async function poll() {
   polling = true;
   try {
     render(await api(roomPath));
+    if (!announced) {
+      await action({action:'join', participant, name:nickname});
+      announced = true;
+    }
     $('invite').disabled = false;
     if ($('room-status').dataset.connection === 'error') setStatus('');
     $('room-status').dataset.connection = 'ok';
@@ -212,7 +241,7 @@ $('chat-form').onsubmit = async event => {
   const button = event.currentTarget.querySelector('button');
   button.disabled = true;
   try {
-    await action({action:'message', text:input.value, name:nickname});
+    await action({action:'message', text:input.value, name:nickname, participant});
     input.value = '';
   } catch (error) { notice(error.message); }
   finally { button.disabled = false; }
