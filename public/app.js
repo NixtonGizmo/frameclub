@@ -159,7 +159,7 @@ async function loadMedia(source, key) {
   $('youtube-box').replaceChildren(mount);
   youtube = new YT.Player(mount, {
     videoId: source.value,
-    playerVars: {controls:0, playsinline:1, rel:0, disablekb:1, fs:0, origin:location.origin},
+    playerVars: {controls:0, playsinline:1, rel:0, origin:location.origin},
     events: {
       onReady(event) {
         if (key !== loaded) return;
