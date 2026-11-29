@@ -312,7 +312,7 @@ if (roomId) {
   $('source-form').hidden = false;
   $('seek').disabled = false;
   setStatus('Connecting to room…');
-  timer = setInterval(poll, 1000);
+  timer = setInterval(poll, 400);
   poll().then(() => { if (state && $('room-status').textContent === 'Connecting to room…') setStatus(''); });
   setInterval(() => {
     if (!media) return;
