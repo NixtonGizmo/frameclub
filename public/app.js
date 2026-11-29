@@ -267,7 +267,7 @@ async function playback(playing, position, intent) {
 }
 $('play').onclick = () => {
   if (!media || pending) return;
-  if (!hostKey) { if (state.playing) media.play(); return; }
+  if (!hostKey) { if (state.playing) media.play(); else notice('Only the host can change room playback'); return; }
   const time = media.time() >= media.duration() - .25 ? 0 : media.time();
   playback(!state.playing, time);
 };
@@ -282,7 +282,18 @@ $('volume').oninput=()=>{personalVolume=Number($('volume').value);personalMuted=
 $('mute').onclick=()=>{personalMuted=!personalMuted;sessionStorage.setItem(prefix+'muted',personalMuted);applyVolume();};
 applyVolume();
 $('sync').onclick=async()=>{try{render(await api(roomPath));sync(true);notice('Synced to room');}catch(e){notice(e.message);}};
-$('fullscreen').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else if($('player-shell').requestFullscreen)await $('player-shell').requestFullscreen();else if(!video.hidden&&video.webkitEnterFullscreen)video.webkitEnterFullscreen();else notice('Fullscreen unavailable');}catch(e){notice(e.message);}};
+const playerShell = $('player-shell');
+function fullscreenLabel(){const active=!!(document.fullscreenElement || document.webkitFullscreenElement || playerShell.classList.contains('mobile-fullscreen'));$('fullscreen').textContent=active?'Exit fullscreen':'Fullscreen';showOverlay();}
+function fallbackFullscreen(active){playerShell.classList.toggle('mobile-fullscreen',active);document.body.classList.toggle('player-expanded',active);fullscreenLabel();}
+$('fullscreen').onclick=async()=>{
+ if(playerShell.classList.contains('mobile-fullscreen')){fallbackFullscreen(false);return;}
+ try {
+  if(document.fullscreenElement || document.webkitFullscreenElement){await (document.exitFullscreen || document.webkitExitFullscreen).call(document);return;}
+  const request=playerShell.requestFullscreen || playerShell.webkitRequestFullscreen;
+  if(request){await request.call(playerShell);fullscreenLabel();return;}
+ } catch(e) { /* use full-window fallback */ }
+ fallbackFullscreen(true);
+};
 for(const [id,delta] of [['back',-10],['forward',10]]) $(id).onclick=()=>{if(media&&state)playback(state.playing,Math.max(0,Math.min(media.duration()||86400,media.time()+delta)),delta>0?'forward':'back');};
 $('stop').onclick=()=>playback(false,0,'stop');
 for(const id of ['back','forward','stop']) $(id).hidden=!hostKey;
@@ -360,7 +371,12 @@ $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText(roomId)
 for(const [a,b] of [['fs-back','back'],['fs-play','play'],['fs-forward','forward']]) $(a).onclick=()=>$(b).click();
 $('fs-back').hidden=$('fs-forward').hidden=!hostKey;
 let overlayTimer;
-function showOverlay(){const shell=$('player-shell');shell.classList.remove('idle');clearTimeout(overlayTimer);overlayTimer=setTimeout(()=>{if(!shell.matches(':active'))shell.classList.add('idle');},1000);}
-document.addEventListener('fullscreenchange',()=>{$('fullscreen').textContent=document.fullscreenElement?'Exit fullscreen':'Fullscreen';showOverlay();});
+let touchingPlayer=false;
+function showOverlay(){const shell=$('player-shell');shell.classList.remove('idle');clearTimeout(overlayTimer);overlayTimer=setTimeout(()=>{if(!touchingPlayer) shell.classList.add('idle');},1000);}
+playerShell.addEventListener('pointerdown',e=>{if(e.pointerType==='touch'){touchingPlayer=true;showOverlay();}},true);
+for(const event of ['pointerup','pointercancel']) window.addEventListener(event,()=>{if(touchingPlayer){touchingPlayer=false;showOverlay();}},true);
+playerShell.addEventListener('click',showOverlay,true);
+window.addEventListener('keydown',e=>{if(e.key==='Escape' && playerShell.classList.contains('mobile-fullscreen'))fallbackFullscreen(false);});
+document.addEventListener('fullscreenchange',fullscreenLabel);document.addEventListener('webkitfullscreenchange',fullscreenLabel);
 for(const event of ['pointermove','pointerdown','pointerup','keydown','focusin','input']) $('player-shell').addEventListener(event,showOverlay);
 new MutationObserver(()=>{$('fs-play').textContent=$('play').textContent==='Pause'?'❚❚':'▶';}).observe($('play'),{childList:true,subtree:true,characterData:true});
