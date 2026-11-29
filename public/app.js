@@ -279,7 +279,7 @@ $('volume').oninput=()=>{personalVolume=Number($('volume').value);personalMuted=
 $('mute').onclick=()=>{personalMuted=!personalMuted;sessionStorage.setItem(prefix+'muted',personalMuted);applyVolume();};
 applyVolume();
 $('sync').onclick=async()=>{try{render(await api(roomPath));sync(true);notice('Synced to room');}catch(e){notice(e.message);}};
-$('fullscreen').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else if($('screen').requestFullscreen)await $('screen').requestFullscreen();else if(!video.hidden&&video.webkitEnterFullscreen)video.webkitEnterFullscreen();else notice('Fullscreen unavailable');}catch(e){notice(e.message);}};
+$('fullscreen').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else if($('player-shell').requestFullscreen)await $('player-shell').requestFullscreen();else if(!video.hidden&&video.webkitEnterFullscreen)video.webkitEnterFullscreen();else notice('Fullscreen unavailable');}catch(e){notice(e.message);}};
 for(const [id,delta] of [['back',-10],['forward',10]]) $(id).onclick=()=>{if(media&&state)playback(state.playing,Math.max(0,Math.min(media.duration()||86400,media.time()+delta)),delta>0?'forward':'back');};
 $('stop').onclick=()=>playback(false,0,'stop');
 for(const id of ['back','forward','stop']) $(id).hidden=!hostKey;
@@ -290,6 +290,7 @@ let timer;
 if (roomId) {
   $('home').hidden = true;
   $('room').hidden = false;
+  document.body.classList.add('in-room'); $('room-heading').hidden=false; $('room-invites').hidden=false; $('copy-code').textContent='Code: '+roomId; 
   $('room-code').textContent = 'INVITE-ONLY ROOM';
   $('source-form').hidden = !hostKey;
   $('seek').disabled = !hostKey;
@@ -310,19 +311,18 @@ if (roomId) {
 }
 
 // Small invite-only WebRTC mesh. Media is never enabled automatically.
-let inCall=false, callBusy=false, callTimer, micTrack, cameraTrack, shareTrack;
+let inCall=false, callBusy=false, callTimer, micTrack;
 const peers=new Map(), seenSignals=new Set();
 const iceServers=[{urls:'stun:stun.l.google.com:19302'}];
 async function signal(to,data){await action({action:'call',to,signal:data});}
 function closePeer(id){const p=peers.get(id);if(p){p.pc.close();p.element.remove();peers.delete(id);}}
 function makePeer(id){
  const pc=new RTCPeerConnection({iceServers});
- const element=document.createElement('video');element.autoplay=true;element.playsInline=true;element.controls=true;
+ const element=document.createElement('audio');element.autoplay=true;element.playsInline=true;element.controls=true;
  const stream=new MediaStream();element.srcObject=stream;$('call-videos').append(element);
  const audio=pc.addTransceiver('audio',{direction:'sendrecv'}).sender;
- const visual=pc.addTransceiver('video',{direction:'sendrecv'}).sender;
- const p={pc,element,audio,visual,queue:[]};peers.set(id,p);
- audio.replaceTrack(micTrack||null);visual.replaceTrack(shareTrack||cameraTrack||null);
+ const p={pc,element,audio,queue:[]};peers.set(id,p);
+ audio.replaceTrack(micTrack||null);
  pc.ontrack=e=>{stream.addTrack(e.track);element.play().catch(()=>{});};
  pc.onicecandidate=e=>{if(e.candidate&&inCall)signal(id,{candidate:e.candidate.toJSON()}).catch(()=>{});};
  return p;
@@ -338,12 +338,19 @@ async function callUpdate(next){
  else if(s.data.candidate){if(p.pc.remoteDescription)await p.pc.addIceCandidate(s.data.candidate);else p.queue.push(s.data.candidate);}}
  }finally{callBusy=false;}
 }
-function callButtons(){ $('call-join').disabled=inCall;for(const id of ['call-mic','call-camera','call-share','call-leave'])$(id).disabled=!inCall;$('call-mic').textContent=micTrack?'Mic on':'Mic off';$('call-camera').textContent=cameraTrack?'Camera on':'Camera off';$('call-share').textContent=shareTrack?'Stop sharing':'Share screen';}
-async function replaceTracks(){for(const p of peers.values()){await p.audio.replaceTrack(micTrack||null);await p.visual.replaceTrack(shareTrack||cameraTrack||null);}callButtons();}
+function callButtons(){ $('call-join').disabled=inCall;for(const id of ['call-mic','call-leave'])$(id).disabled=!inCall;$('call-mic').textContent=micTrack?'Mic on':'Mic off';}
+async function replaceTracks(){for(const p of peers.values()){await p.audio.replaceTrack(micTrack||null);}callButtons();}
 $('call-join').onclick=async()=>{try{if(!announced)throw Error('Wait until room connects');inCall=true;await action({action:'call'});callTimer=setInterval(()=>action({action:'call'}).catch(e=>notice(e.message)),8000);callButtons();}catch(e){inCall=false;notice(e.message);callButtons();}};
 $('call-mic').onclick=async()=>{try{if(micTrack){micTrack.stop();micTrack=null;}else micTrack=(await navigator.mediaDevices.getUserMedia({audio:true})).getAudioTracks()[0];await replaceTracks();}catch(e){notice(e.message);}};
-$('call-camera').onclick=async()=>{try{if(cameraTrack){cameraTrack.stop();cameraTrack=null;}else cameraTrack=(await navigator.mediaDevices.getUserMedia({video:true})).getVideoTracks()[0];await replaceTracks();}catch(e){notice(e.message);}};
-$('call-share').onclick=async()=>{try{if(shareTrack){shareTrack.stop();shareTrack=null;}else{const stream=await navigator.mediaDevices.getDisplayMedia({video:true});shareTrack=stream.getVideoTracks()[0];shareTrack.onended=()=>{shareTrack=null;replaceTracks();};}await replaceTracks();}catch(e){notice(e.message);}};
-function endCall(){inCall=false;clearInterval(callTimer);for(const t of [micTrack,cameraTrack,shareTrack])t?.stop();micTrack=cameraTrack=shareTrack=null;for(const id of peers.keys())closePeer(id);callButtons();}
+function endCall(){inCall=false;clearInterval(callTimer);micTrack?.stop();micTrack=null;for(const id of peers.keys())closePeer(id);callButtons();}
 $('call-leave').onclick=()=>{endCall();action({action:'call',leave:true}).catch(()=>{});};
 window.addEventListener('pagehide',endCall);
+
+$('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText(roomId);notice('Room code copied');}catch{prompt('Copy room code',roomId);}};
+for(const [a,b] of [['fs-back','back'],['fs-play','play'],['fs-forward','forward']]) $(a).onclick=()=>$(b).click();
+$('fs-back').hidden=$('fs-forward').hidden=!hostKey;
+let overlayTimer;
+function showOverlay(){const shell=$('player-shell');shell.classList.remove('idle');clearTimeout(overlayTimer);if(document.fullscreenElement===shell)overlayTimer=setTimeout(()=>{if(!shell.contains(document.activeElement)||document.activeElement.tagName!=='INPUT')shell.classList.add('idle');},3000);}
+document.addEventListener('fullscreenchange',()=>{$('fullscreen-center').hidden=document.fullscreenElement!==$('player-shell');$('fullscreen').textContent=document.fullscreenElement?'Exit fullscreen':'Fullscreen';showOverlay();});
+for(const event of ['pointermove','pointerdown','keydown','focusin']) $('player-shell').addEventListener(event,showOverlay);
+new MutationObserver(()=>{$('fs-play').textContent=$('play').textContent==='Pause'?'❚❚':'▶';}).observe($('play'),{childList:true,subtree:true,characterData:true});
