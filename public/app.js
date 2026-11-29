@@ -159,7 +159,7 @@ async function loadMedia(source, key) {
   $('youtube-box').replaceChildren(mount);
   youtube = new YT.Player(mount, {
     videoId: source.value,
-    playerVars: {controls:0, playsinline:1, rel:0, origin:location.origin},
+    playerVars: {controls:0, playsinline:1, rel:0, disablekb:1, fs:0, origin:location.origin},
     events: {
       onReady(event) {
         if (key !== loaded) return;
@@ -311,14 +311,14 @@ if (roomId) {
 }
 
 // Small invite-only WebRTC mesh. Media is never enabled automatically.
-let inCall=false, callBusy=false, callTimer, micTrack;
+let inCall=false, callBusy=false, callTimer, micTrack, declined, joining=false;
 const peers=new Map(), seenSignals=new Set();
 const iceServers=[{urls:'stun:stun.l.google.com:19302'}];
 async function signal(to,data){await action({action:'call',to,signal:data});}
 function closePeer(id){const p=peers.get(id);if(p){p.pc.close();p.element.remove();peers.delete(id);}}
 function makePeer(id){
  const pc=new RTCPeerConnection({iceServers});
- const element=document.createElement('audio');element.autoplay=true;element.playsInline=true;element.controls=true;
+ const element=document.createElement('audio');element.autoplay=true;element.playsInline=true;element.controls=false;
  const stream=new MediaStream();element.srcObject=stream;$('call-videos').append(element);
  const audio=pc.addTransceiver('audio',{direction:'sendrecv'}).sender;
  const p={pc,element,audio,queue:[]};peers.set(id,p);
@@ -328,6 +328,13 @@ function makePeer(id){
  return p;
 }
 async function callUpdate(next){
+ const active=Object.keys(next.calls||{}).filter(id=>id!==participant&&Date.now()+clockOffset-next.calls[id]<25000);
+ const invitation=next.callInvite;
+ const incoming=!inCall&&active.length&&invitation&&invitation.id!==declined;
+ $('incoming-call').hidden=!incoming;
+ if(incoming) $('caller-name').textContent=invitation.name+' started an audio call';
+ $('call-join').textContent=inCall?'In call':active.length?'Join call':'☎ Call';
+ $('call-status').textContent=inCall?(active.length?'Connected to '+active.length+' participant(s)':'Waiting for someone to join…'):'';
  if(!inCall||callBusy)return;callBusy=true;
  try{
  const ids=Object.keys(next.calls||{}).filter(id=>id!==participant&&Date.now()+clockOffset-next.calls[id]<25000);
@@ -340,9 +347,12 @@ async function callUpdate(next){
 }
 function callButtons(){ $('call-join').disabled=inCall;for(const id of ['call-mic','call-leave'])$(id).disabled=!inCall;$('call-mic').textContent=micTrack?'Mic on':'Mic off';}
 async function replaceTracks(){for(const p of peers.values()){await p.audio.replaceTrack(micTrack||null);}callButtons();}
-$('call-join').onclick=async()=>{try{if(!announced)throw Error('Wait until room connects');inCall=true;await action({action:'call'});callTimer=setInterval(()=>action({action:'call'}).catch(e=>notice(e.message)),8000);callButtons();}catch(e){inCall=false;notice(e.message);callButtons();}};
+async function joinCall(){if(joining||inCall)return;joining=true;try{if(!announced)throw Error('Wait until room connects');micTrack=(await navigator.mediaDevices.getUserMedia({audio:true})).getAudioTracks()[0];inCall=true;seenSignals.clear();await action({action:'call'});callTimer=setInterval(()=>action({action:'call'}).catch(e=>notice(e.message)),8000);callButtons();}catch(e){endCall();notice(e.message);}finally{joining=false;}}
+$('call-join').onclick=joinCall;
+$('accept-call').onclick=joinCall;
+$('decline-call').onclick=()=>{declined=state?.callInvite?.id;$('incoming-call').hidden=true;};
 $('call-mic').onclick=async()=>{try{if(micTrack){micTrack.stop();micTrack=null;}else micTrack=(await navigator.mediaDevices.getUserMedia({audio:true})).getAudioTracks()[0];await replaceTracks();}catch(e){notice(e.message);}};
-function endCall(){inCall=false;clearInterval(callTimer);micTrack?.stop();micTrack=null;for(const id of peers.keys())closePeer(id);callButtons();}
+function endCall(){declined=state?.callInvite?.id;inCall=false;$('call-status').textContent='';clearInterval(callTimer);micTrack?.stop();micTrack=null;for(const id of peers.keys())closePeer(id);callButtons();}
 $('call-leave').onclick=()=>{endCall();action({action:'call',leave:true}).catch(()=>{});};
 window.addEventListener('pagehide',endCall);
 

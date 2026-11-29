@@ -80,9 +80,11 @@ export async function roomAPI(request, store) {
       const now=Date.now();
       for(const key of Object.keys(state.calls)) if(now-state.calls[key]>25000) delete state.calls[key];
       state.signals=state.signals.filter(x=>now-x.at<30000).slice(-24);
-      if(body.leave) delete state.calls[id];
+      if(!Object.keys(state.calls).length){state.callInvite=null;state.signals=[];}
+      if(body.leave) {delete state.calls[id];if(!Object.keys(state.calls).length)state.callInvite=null;}
       else {
         if(!state.calls[id] && Object.keys(state.calls).length>=4) return fail('Call is full',409);
+        if(!state.callInvite)state.callInvite={id:token(),name:state.participants[id]};
         state.calls[id]=now;
         if(body.signal && state.calls[body.to]) {
           if(JSON.stringify(body.signal).length>16000) return fail('Signal too large');
