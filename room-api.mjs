@@ -2,7 +2,7 @@ const json = (data, status = 200) => Response.json(data, {
   status, headers: {'Cache-Control': 'no-store'}
 });
 const fail = (message, status = 400) => json({error: message}, status);
-const validCode = /^[a-f0-9]{24}$/;
+const validCode = /^(?:[0-9]{6}|[a-f0-9]{24})$/;
 const token = () => crypto.randomUUID().replaceAll('-', '').slice(0, 24);
 const blank = () => ({video: null, playing: false, position: 0, updated: Date.now(), messages: []});
 
@@ -29,10 +29,14 @@ export async function roomAPI(request, store) {
     return fail('Open the room from its invite link.', 403);
   }
   if (url.pathname === '/api/rooms' && write) {
-    const code = token();
     const hostKey = token();
-    await store.create(code, hostKey, blank());
-    return json({code, hostKey}, 201);
+    for (let attempt=0; attempt<20; attempt++) {
+      const code = String(100000 + Math.floor(crypto.getRandomValues(new Uint32Array(1))[0] / 4294967296 * 900000));
+      if (await store.read(code)) continue;
+      try { await store.create(code, hostKey, blank()); return json({code, hostKey}, 201); }
+      catch (error) { if (error.status !== 409 && !/409|already exists|duplicate/i.test(error.message)) throw error; }
+    }
+    return fail('Could not allocate room code. Try again.', 503);
   }
   const match = /^\/api\/rooms\/([^/]+)$/.exec(url.pathname);
   if (!match || !validCode.test(match[1])) return fail('Room not found.', 404);

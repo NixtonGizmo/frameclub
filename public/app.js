@@ -72,7 +72,7 @@ $('join-form').onsubmit = async event => {
   const input = $('code').value.trim();
   let code = input.toLowerCase();
   try { code = new URL(input, location.origin).searchParams.get('room') || code; } catch {}
-  if (!/^[a-f0-9]{24}$/.test(code)) {
+  if (!/^(?:[0-9]{6}|[a-f0-9]{24})$/.test(code)) {
     $('join-error').textContent = 'Enter a valid invite link or room code.';
     return;
   }
@@ -142,6 +142,8 @@ async function loadMedia(source, key) {
   video.hidden = source?.type !== 'file';
   $('youtube-box').hidden = source?.type !== 'youtube';
   $('controls').hidden = !source;
+  $('fullscreen-center').hidden = !source;
+  showOverlay();
   $('mute').textContent = personalMuted ? 'Unmute' : 'Mute';
   if (!source) return;
   if (source.type === 'file') {
@@ -200,8 +202,8 @@ function render(next) {
   if (key !== loaded) {
     loaded = key;
     loadMedia(next.video, key).catch(error => setStatus(error.message));
-  } else sync(changed);
-  if (changed) $('play').textContent = hostKey ? (next.playing ? 'Pause' : 'Play') : 'Enable playback';
+  } else if (!pending) sync(changed);
+  if (changed && !pending) $('play').textContent = hostKey ? (next.playing ? 'Pause' : 'Play') : 'Enable playback';
 }
 async function poll() {
   if (polling) return;
@@ -254,18 +256,19 @@ $('chat-form').onsubmit = async event => {
 async function playback(playing, position, intent) {
   if (!hostKey || !media || pending) return;
   pending = true;
-  try { await action({action:'playback', playing, position, intent}); }
-  catch (error) { setStatus(error.message); sync(true); }
+  try {
+    if (Math.abs(media.time()-position) > .05) media.seek(position);
+    if (playing) media.play(); else media.pause();
+    $('play').textContent = playing ? 'Pause' : 'Play';
+    const next = await api(roomPath, {action:'playback', playing, position, intent, participant, hostKey});
+    pending = false; render(next); sync(true);
+  } catch (error) { setStatus(error.message); $('play').textContent=state.playing?'Pause':'Play'; sync(true); }
   finally { pending = false; }
 }
 $('play').onclick = () => {
-  if (!media) return;
+  if (!media || pending) return;
   if (!hostKey) { if (state.playing) media.play(); return; }
   const time = media.time() >= media.duration() - .25 ? 0 : media.time();
-  if (!state.playing) {
-    if (!time) media.seek(0);
-    media.play();
-  } else media.pause();
   playback(!state.playing, time);
 };
 $('seek').onchange = () => playback(state.playing, Number($('seek').value));
@@ -283,15 +286,12 @@ $('fullscreen').onclick=async()=>{try{if(document.fullscreenElement)await docume
 for(const [id,delta] of [['back',-10],['forward',10]]) $(id).onclick=()=>{if(media&&state)playback(state.playing,Math.max(0,Math.min(media.duration()||86400,media.time()+delta)),delta>0?'forward':'back');};
 $('stop').onclick=()=>playback(false,0,'stop');
 for(const id of ['back','forward','stop']) $(id).hidden=!hostKey;
-$('upload-box').hidden=!hostKey;
-$('upload-go').onclick=async()=>{const file=$('upload').files[0];if(!file)return notice('Select a video');if(file.size>20*1024*1024)return notice('Maximum 20 MB');const xhr=new XMLHttpRequest();$('upload-go').disabled=true;const form=file;xhr.open('POST','https://frameclub-api.sgp.appwrite.run/api/upload/'+encodeURIComponent(roomId));xhr.setRequestHeader('x-frameclub-host',hostKey);xhr.setRequestHeader('Content-Type',file.type); xhr.upload.onprogress=e=>{if(e.lengthComputable)$('upload-progress').value=e.loaded/e.total*100;};xhr.onload=async()=>{try{const data=JSON.parse(xhr.responseText);if(xhr.status>=400)throw Error(data.error||'Upload failed');await action({action:'load',source:data.url});notice('Video uploaded');}catch(e){notice(e.message);}finally{$('upload-go').disabled=false;}};xhr.onerror=()=>{$('upload-go').disabled=false;notice('Upload failed');};xhr.send(form);};
 const formatTime = seconds => Math.floor(seconds/60) + ':' + String(Math.floor(seconds%60)).padStart(2,'0');
 let timer;
 if (roomId) {
   $('home').hidden = true;
   $('room').hidden = false;
-  document.body.classList.add('in-room'); $('room-heading').hidden=false; $('room-invites').hidden=false; $('copy-code').textContent='Code: '+roomId; 
-  $('room-code').textContent = 'INVITE-ONLY ROOM';
+  document.body.classList.add('in-room'); $('room-invites').hidden=false; $('copy-code').textContent='Code: '+roomId; 
   $('source-form').hidden = !hostKey;
   $('seek').disabled = !hostKey;
   setStatus('Connecting to room…');
@@ -306,7 +306,7 @@ if (roomId) {
       $('seek').value = current;
     }
     $('time').value = formatTime(current);
-    if (hostKey && state.playing && length && current >= length - .15 && !media.playing()) playback(false, length);
+    if (hostKey && !pending && state.playing && length && current >= length - .15 && !media.playing()) playback(false, length);
   }, 250);
 }
 
@@ -350,7 +350,7 @@ $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText(roomId)
 for(const [a,b] of [['fs-back','back'],['fs-play','play'],['fs-forward','forward']]) $(a).onclick=()=>$(b).click();
 $('fs-back').hidden=$('fs-forward').hidden=!hostKey;
 let overlayTimer;
-function showOverlay(){const shell=$('player-shell');shell.classList.remove('idle');clearTimeout(overlayTimer);if(document.fullscreenElement===shell)overlayTimer=setTimeout(()=>{if(!shell.contains(document.activeElement)||document.activeElement.tagName!=='INPUT')shell.classList.add('idle');},3000);}
-document.addEventListener('fullscreenchange',()=>{$('fullscreen-center').hidden=document.fullscreenElement!==$('player-shell');$('fullscreen').textContent=document.fullscreenElement?'Exit fullscreen':'Fullscreen';showOverlay();});
-for(const event of ['pointermove','pointerdown','keydown','focusin']) $('player-shell').addEventListener(event,showOverlay);
+function showOverlay(){const shell=$('player-shell');shell.classList.remove('idle');clearTimeout(overlayTimer);overlayTimer=setTimeout(()=>{if(!shell.matches(':active'))shell.classList.add('idle');},1000);}
+document.addEventListener('fullscreenchange',()=>{$('fullscreen').textContent=document.fullscreenElement?'Exit fullscreen':'Fullscreen';showOverlay();});
+for(const event of ['pointermove','pointerdown','pointerup','keydown','focusin','input']) $('player-shell').addEventListener(event,showOverlay);
 new MutationObserver(()=>{$('fs-play').textContent=$('play').textContent==='Pause'?'❚❚':'▶';}).observe($('play'),{childList:true,subtree:true,characterData:true});
