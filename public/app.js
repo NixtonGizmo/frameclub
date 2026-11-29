@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id);
 const roomId = new URLSearchParams(location.search).get('room');
 const roomPath = '/api/rooms/' + encodeURIComponent(roomId || '');
 const prefix = 'frameclub:'; 
-const hostKey = roomId && localStorage.getItem(prefix + roomId);
+
 const nameKey = prefix + 'nickname';
 const pick = values => values[Math.floor(Math.random()*values.length)];
 let nickname = sessionStorage.getItem(nameKey) || pick(['Blue','Moon','Sunny','Silver','Golden','Quiet']) + pick(['Fox','Bear','Owl','Panda','Wolf','Otter']) + Math.floor(100+Math.random()*900);
@@ -42,7 +42,7 @@ function notice(message) {
 async function api(path, body) {
   const options = body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {};
   const start = Date.now();
-  const response = await fetch('https://frameclub-api.sgp.appwrite.run' + path, options);
+  const response = await fetch('https://frameclub-api.sgp.appwrite.run' + path, {...options,cache:'no-store',signal:AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined});
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.error || 'Request failed.'), {status:response.status});
   if (data.now && data.now >= serverTime) {
@@ -176,7 +176,7 @@ async function loadMedia(source, key) {
         sync(true);
       },
       onError: () => setStatus('This YouTube video cannot play here. Try another link.'),
-      onAutoplayBlocked: () => { if (!hostKey) $('play').textContent = 'Enable playback'; }
+      onAutoplayBlocked: () => { $('play').textContent = 'Enable playback'; }
     }
   });
 }
@@ -203,13 +203,13 @@ function render(next) {
     loaded = key;
     loadMedia(next.video, key).catch(error => setStatus(error.message));
   } else if (!pending) sync(changed);
-  if (changed && !pending) $('play').textContent = hostKey ? (next.playing ? 'Pause' : 'Play') : 'Enable playback';
+  if (changed && !pending) $('play').textContent = next.playing ? 'Pause' : 'Play';
 }
 async function poll() {
   if (polling) return;
   polling = true;
   try {
-    render(await api(roomPath));
+    render(await api(roomPath+'?participant='+encodeURIComponent(participant)));
     if (!announced) {
       await action({action:'join', participant, name:nickname});
       announced = true;
@@ -229,7 +229,13 @@ async function poll() {
   } finally { polling = false; }
 }
 async function action(body) {
-  render(await api(roomPath, {...body, participant, hostKey}));
+  const payload={...body,participant,op:crypto.randomUUID()};
+  let last;
+  for(let i=0;i<3;i++) {
+    try { const next=await api(roomPath,payload);render(next);return next; }
+    catch(e){last=e;if(e.status && ![429,500,502,503,504].includes(e.status))throw e;await new Promise(r=>setTimeout(r,350*(i+1)));}
+  }
+  throw last;
 }
 $('source-form').onsubmit = async event => {
   event.preventDefault();
@@ -254,24 +260,24 @@ $('chat-form').onsubmit = async event => {
   finally { button.disabled = false; }
 };
 async function playback(playing, position, intent) {
-  if (!hostKey || !media || pending) return;
+  if (!announced || !media || pending) return;
   pending = true;
   try {
     if (Math.abs(media.time()-position) > .05) media.seek(position);
     if (playing) media.play(); else media.pause();
     $('play').textContent = playing ? 'Pause' : 'Play';
-    const next = await api(roomPath, {action:'playback', playing, position, intent, participant, hostKey});
+    const next = await action({action:'playback', playing, position, intent, videoKey:loaded});
     pending = false; render(next); sync(true);
   } catch (error) { setStatus(error.message); $('play').textContent=state.playing?'Pause':'Play'; sync(true); }
   finally { pending = false; }
 }
 $('play').onclick = () => {
   if (!media || pending) return;
-  if (!hostKey) { if (state.playing) media.play(); else notice('Only the host can change room playback'); return; }
+  if (state.playing && $('play').textContent==='Enable playback') {media.play();$('play').textContent='Pause';return;}
   const time = media.time() >= media.duration() - .25 ? 0 : media.time();
   playback(!state.playing, time);
 };
-$('seek').onchange = () => playback(state.playing, Number($('seek').value));
+$('seek').onchange = () => playback(state.playing, Number($('seek').value),'seek');
 function applyVolume(){
   media?.volume(personalVolume,personalMuted);
   $('volume').value=personalVolume;
@@ -281,7 +287,7 @@ function applyVolume(){
 $('volume').oninput=()=>{personalVolume=Number($('volume').value);personalMuted=false;localStorage.setItem(prefix+'volume',personalVolume);sessionStorage.setItem(prefix+'muted',false);applyVolume();};
 $('mute').onclick=()=>{personalMuted=!personalMuted;sessionStorage.setItem(prefix+'muted',personalMuted);applyVolume();};
 applyVolume();
-$('sync').onclick=async()=>{try{render(await api(roomPath));sync(true);notice('Synced to room');}catch(e){notice(e.message);}};
+$('sync').onclick=async()=>{try{render(await api(roomPath+'?participant='+encodeURIComponent(participant)));sync(true);notice('Synced to room');}catch(e){notice(e.message);}};
 const playerShell = $('player-shell');
 function fullscreenLabel(){const active=!!(document.fullscreenElement || document.webkitFullscreenElement || playerShell.classList.contains('mobile-fullscreen'));$('fullscreen').textContent=active?'Exit fullscreen':'Fullscreen';showOverlay();}
 function fallbackFullscreen(active){playerShell.classList.toggle('mobile-fullscreen',active);document.body.classList.toggle('player-expanded',active);fullscreenLabel();}
@@ -296,17 +302,17 @@ $('fullscreen').onclick=async()=>{
 };
 for(const [id,delta] of [['back',-10],['forward',10]]) $(id).onclick=()=>{if(media&&state)playback(state.playing,Math.max(0,Math.min(media.duration()||86400,media.time()+delta)),delta>0?'forward':'back');};
 $('stop').onclick=()=>playback(false,0,'stop');
-for(const id of ['back','forward','stop']) $(id).hidden=!hostKey;
+for(const id of ['back','forward','stop']) $(id).hidden=false;
 const formatTime = seconds => Math.floor(seconds/60) + ':' + String(Math.floor(seconds%60)).padStart(2,'0');
 let timer;
 if (roomId) {
   $('home').hidden = true;
   $('room').hidden = false;
   document.body.classList.add('in-room'); $('room-invites').hidden=false; $('copy-code').textContent='Code: '+roomId; 
-  $('source-form').hidden = !hostKey;
-  $('seek').disabled = !hostKey;
+  $('source-form').hidden = false;
+  $('seek').disabled = false;
   setStatus('Connecting to room…');
-  timer = setInterval(poll, 1500);
+  timer = setInterval(poll, 1000);
   poll().then(() => { if (state && $('room-status').textContent === 'Connecting to room…') setStatus(''); });
   setInterval(() => {
     if (!media) return;
@@ -317,59 +323,134 @@ if (roomId) {
       $('seek').value = current;
     }
     $('time').value = formatTime(current);
-    if (hostKey && !pending && state.playing && length && current >= length - .15 && !media.playing()) playback(false, length);
+    if (announced && !pending && state?.playing && length && current >= length - .15 && !media.playing()) playback(false, length, 'ended');
   }, 250);
 }
 
-// Small invite-only WebRTC mesh. Media is never enabled automatically.
-let inCall=false, callBusy=false, callTimer, micTrack, declined, joining=false;
-const peers=new Map(), seenSignals=new Set();
-const iceServers=[{urls:'stun:stun.l.google.com:19302'}];
-async function signal(to,data){await action({action:'call',to,signal:data});}
-function closePeer(id){const p=peers.get(id);if(p){p.pc.close();p.element.remove();peers.delete(id);}}
-function makePeer(id){
+// Audio-only mesh: explicit invitations, session-scoped signaling, ICE recovery.
+let inCall=false, joining=false, callSession=null, callId=null, callTimer=null, micTrack=null, declined=null, callBusy=false, callDirty=false, ending=false, heartbeatBusy=false;
+const peers=new Map();
+const defaultIceServers=[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}];
+let iceServers=[...defaultIceServers];
+async function refreshIce(){try{const config=await api(roomPath+'/ice?participant='+encodeURIComponent(participant));iceServers=[...defaultIceServers,...(config.iceServers||[])];}catch(e){console.warn('TURN config unavailable',e);}}
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+function callButtons(){
+ $('call-join').disabled=inCall||joining;
+ $('call-mic').disabled=!inCall; $('call-leave').disabled=!inCall&&!joining;
+ $('call-mic').textContent=micTrack?.enabled?'Mic on':'Mic off';
+ $('call-join').textContent=joining?'Connecting…':inCall?'In call':state?.callInvite?'Join call':'☎ Call';
+}
+function closePeer(id){const p=peers.get(id);if(!p)return;peers.delete(id);p.pc.onconnectionstatechange=null;p.pc.close();p.element.remove();}
+function updateCallStatus(){
+ if(!inCall)return;
+ const connected=[...peers.values()].filter(p=>p.pc.connectionState==='connected'||p.pc.iceConnectionState==='connected'||p.pc.iceConnectionState==='completed').length;
+ const total=Object.keys(state?.calls||{}).filter(id=>id!==participant).length;
+ const blocked=[...peers.values()].some(p=>p.blocked);
+ $('enable-call-audio').hidden=!blocked;
+ $('call-status').textContent=blocked?'Tap Enable audio to hear the call.':connected?`Connected to ${connected} of ${total} participant(s)`:total?'Connecting audio… (retrying if needed)':'Waiting for someone to join…';
+}
+function makePeer(id,session){
  const pc=new RTCPeerConnection({iceServers});
- const element=document.createElement('audio');element.autoplay=true;element.playsInline=true;element.controls=false;
+ const element=document.createElement('audio');element.autoplay=true;element.playsInline=true;
  const stream=new MediaStream();element.srcObject=stream;$('call-videos').append(element);
- const audio=pc.addTransceiver('audio',{direction:'sendrecv'}).sender;
- const p={pc,element,audio,queue:[]};peers.set(id,p);
- audio.replaceTrack(micTrack||null);
- pc.ontrack=e=>{stream.addTrack(e.track);element.play().catch(()=>{});};
- pc.onicecandidate=e=>{if(e.candidate&&inCall)signal(id,{candidate:e.candidate.toJSON()}).catch(()=>{});};
+ const p={pc,element,session,generation:null,handled:null,started:Date.now(),blocked:false,working:false};peers.set(id,p);
+ if(micTrack)pc.addTrack(micTrack);
+ else pc.addTransceiver('audio',{direction:'sendrecv'});
+ pc.ontrack=e=>{if(!stream.getTracks().some(t=>t.id===e.track.id))stream.addTrack(e.track);element.play().then(()=>{p.blocked=false;updateCallStatus();}).catch(()=>{p.blocked=true;updateCallStatus();});};
+ pc.onconnectionstatechange=()=>{updateCallStatus();if(['failed','disconnected'].includes(pc.connectionState))p.failedAt ||=Date.now();else p.failedAt=null;};
  return p;
 }
-async function callUpdate(next){
- const active=Object.keys(next.calls||{}).filter(id=>id!==participant&&Date.now()+clockOffset-next.calls[id]<25000);
- const invitation=next.callInvite;
- const incoming=!inCall&&active.length&&invitation&&invitation.id!==declined;
- $('incoming-call').hidden=!incoming;
- if(incoming) $('caller-name').textContent=invitation.name+' started an audio call';
- $('call-join').textContent=inCall?'In call':active.length?'Join call':'☎ Call';
- $('call-status').textContent=inCall?(active.length?'Connected to '+active.length+' participant(s)':'Waiting for someone to join…'):'';
- if(!inCall||callBusy)return;callBusy=true;
- try{
- const ids=Object.keys(next.calls||{}).filter(id=>id!==participant&&Date.now()+clockOffset-next.calls[id]<25000);
- for(const id of peers.keys())if(!ids.includes(id))closePeer(id);
- for(const id of ids)if(!peers.has(id)&&participant<id){const p=makePeer(id);await p.pc.setLocalDescription(await p.pc.createOffer());await signal(id,{description:p.pc.localDescription.toJSON()});}
- for(const s of next.signals||[]){if(s.to!==participant||seenSignals.has(s.id)||!ids.includes(s.from))continue;seenSignals.add(s.id);const p=peers.get(s.from)||makePeer(s.from);
- if(s.data.description){await p.pc.setRemoteDescription(s.data.description);for(const c of p.queue)await p.pc.addIceCandidate(c);p.queue=[];if(s.data.description.type==='offer'){await p.pc.setLocalDescription(await p.pc.createAnswer());await signal(s.from,{description:p.pc.localDescription.toJSON()});}}
- else if(s.data.candidate){if(p.pc.remoteDescription)await p.pc.addIceCandidate(s.data.candidate);else p.queue.push(s.data.candidate);}}
- }finally{callBusy=false;}
+async function gather(pc){
+ if(pc.iceGatheringState==='complete')return;
+ await new Promise(resolve=>{let timer;const done=()=>{clearTimeout(timer);pc.removeEventListener('icegatheringstatechange',check);resolve();};const check=()=>{if(pc.iceGatheringState==='complete')done();};pc.addEventListener('icegatheringstatechange',check);timer=setTimeout(done,5000);check();});
 }
-function callButtons(){ $('call-join').disabled=inCall;for(const id of ['call-mic','call-leave'])$(id).disabled=!inCall;$('call-mic').textContent=micTrack?'Mic on':'Mic off';}
-async function replaceTracks(){for(const p of peers.values()){await p.audio.replaceTrack(micTrack||null);}callButtons();}
-async function joinCall(){if(joining||inCall)return;joining=true;try{if(!announced)throw Error('Wait until room connects');micTrack=(await navigator.mediaDevices.getUserMedia({audio:true})).getAudioTracks()[0];inCall=true;seenSignals.clear();await action({action:'call'});callTimer=setInterval(()=>action({action:'call'}).catch(e=>notice(e.message)),8000);callButtons();}catch(e){endCall();notice(e.message);}finally{joining=false;}}
-$('call-join').onclick=joinCall;
-$('accept-call').onclick=joinCall;
+async function callAction(mode,extra={}){return action({action:'call',mode,session:callSession,callId,...extra});}
+async function sendDescription(id,p){
+ await gather(p.pc);
+ if(!inCall||peers.get(id)!==p)return;
+ const d=p.pc.localDescription;
+ await callAction('signal',{to:id,toSession:p.session,generation:p.generation,description:{type:d.type,sdp:d.sdp}});
+}
+async function offer(id,p){
+ if(p.working)return;p.working=true;
+ try{p.generation=crypto.randomUUID();await p.pc.setLocalDescription(await p.pc.createOffer());await sendDescription(id,p);}
+ finally{p.working=false;}
+}
+async function reconcileCall(next){
+ const members=next.calls||{}, invite=next.callInvite;
+ const active=Object.keys(members).filter(id=>id!==participant);
+ const incoming=!inCall&&!joining&&active.length&&invite&&invite.id!==declined;
+ $('incoming-call').hidden=!incoming;
+ if(incoming)$('caller-name').textContent=invite.name+' started an audio call';
+ callButtons();
+ if(!inCall||joining||ending)return;
+ if(!invite||invite.id!==callId||members[participant]?.session!==callSession){await recoverCall();return;}
+ for(const [id,p] of peers)if(!members[id]||members[id].session!==p.session)closePeer(id);
+ for(const id of active){
+   let p=peers.get(id);
+   const incomingSignal=(next.signals||[]).find(s=>s.from===id&&s.toSession===callSession&&s.fromSession===members[id].session);
+   try{
+    if(participant<id){
+      if(p&&!p.working&&(p.failedAt&&Date.now()-p.failedAt>5000||!['connected','completed'].includes(p.pc.iceConnectionState)&&Date.now()-p.started>18000)){closePeer(id);p=null;}
+      if(!p){p=makePeer(id,members[id].session);await offer(id,p);}
+      if(incomingSignal?.description.type==='answer'&&incomingSignal.generation===p.generation&&p.handled!==incomingSignal.id){await p.pc.setRemoteDescription(incomingSignal.description);p.handled=incomingSignal.id;}
+    }else if(incomingSignal?.description.type==='offer'){
+      if(!p||p.generation!==incomingSignal.generation){closePeer(id);p=makePeer(id,members[id].session);p.generation=incomingSignal.generation;await p.pc.setRemoteDescription(incomingSignal.description);await p.pc.setLocalDescription(await p.pc.createAnswer());await sendDescription(id,p);p.handled=incomingSignal.id;}
+      else if(p.handled!==incomingSignal.id&&p.pc.localDescription?.type==='answer'){await sendDescription(id,p);p.handled=incomingSignal.id;}
+    }
+   }catch(e){closePeer(id);console.warn('Audio peer retry',e);$('call-status').textContent='Audio reconnecting…';}
+ }
+ updateCallStatus();
+}
+async function callUpdate(){
+ callDirty=true;if(callBusy)return;callBusy=true;
+ try{while(callDirty){callDirty=false;if(state)await reconcileCall(state);}}
+ finally{callBusy=false;}
+}
+async function recoverCall(){
+ if(joining||ending||!inCall)return;
+ joining=true;callButtons();for(const id of peers.keys())closePeer(id);
+ try{await refreshIce();const current=state?.callInvite?.id;callSession=crypto.randomUUID();callId=current||null;const next=await callAction('join');callId=next.callInvite.id;}
+ catch(e){$('call-status').textContent='Call interrupted. Reconnecting…';}
+ finally{joining=false;callButtons();}
+}
+async function heartbeat(){
+ if(!inCall||joining||heartbeatBusy||ending)return;heartbeatBusy=true;
+ try{await callAction('heartbeat');}catch(e){if(e.status===410)await recoverCall();else $('call-status').textContent='Connection interrupted. Retrying…';}finally{heartbeatBusy=false;}
+}
+async function joinCall(){
+ if(joining||inCall)return;joining=true;ending=false;callButtons();
+ try{
+  if(!announced)throw Error('Wait until the room connects.');
+  if(!navigator.mediaDevices?.getUserMedia||!window.RTCPeerConnection)throw Error('Audio calling requires a supported browser over HTTPS.');
+  const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
+  micTrack=stream.getAudioTracks()[0];if(ending){micTrack.stop();micTrack=null;return;}
+  await refreshIce();
+  if(ending){micTrack?.stop();micTrack=null;return;}
+  callSession=crypto.randomUUID();callId=state?.callInvite?.id||null;
+  const next=await callAction('join');callId=next.callInvite.id;
+  if(ending){await callAction('leave').catch(()=>{});micTrack?.stop();micTrack=null;return;}
+  inCall=true;declined=null;clearInterval(callTimer);callTimer=setInterval(heartbeat,12000);
+ }catch(e){micTrack?.stop();micTrack=null;notice(e.name==='NotAllowedError'?'Allow microphone access in browser settings, then try again.':e.message);}
+ finally{joining=false;callButtons();callUpdate().catch(console.warn);}
+}
+$('call-join').onclick=joinCall;$('accept-call').onclick=joinCall;
 $('decline-call').onclick=()=>{declined=state?.callInvite?.id;$('incoming-call').hidden=true;};
-$('call-mic').onclick=async()=>{try{if(micTrack){micTrack.stop();micTrack=null;}else micTrack=(await navigator.mediaDevices.getUserMedia({audio:true})).getAudioTracks()[0];await replaceTracks();}catch(e){notice(e.message);}};
-function endCall(){declined=state?.callInvite?.id;inCall=false;$('call-status').textContent='';clearInterval(callTimer);micTrack?.stop();micTrack=null;for(const id of peers.keys())closePeer(id);callButtons();}
-$('call-leave').onclick=()=>{endCall();action({action:'call',leave:true}).catch(()=>{});};
-window.addEventListener('pagehide',endCall);
+$('call-mic').onclick=()=>{if(micTrack){micTrack.enabled=!micTrack.enabled;callButtons();}};
+$('enable-call-audio').onclick=()=>{for(const p of peers.values())p.element.play().then(()=>{p.blocked=false;updateCallStatus();}).catch(()=>{});};
+function endCall(send=true){
+ ending=true;const oldSession=callSession,oldId=callId;declined=oldId;inCall=false;
+ clearInterval(callTimer);micTrack?.stop();micTrack=null;for(const id of peers.keys())closePeer(id);
+ $('call-status').textContent='';$('enable-call-audio').hidden=true;callButtons();
+ if(send&&oldSession)action({action:'call',mode:'leave',session:oldSession,callId:oldId}).catch(()=>{});
+}
+$('call-leave').onclick=()=>endCall();
+window.addEventListener('pagehide',()=>{if(inCall&&callSession)fetch('https://frameclub-api.sgp.appwrite.run'+roomPath,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'call',mode:'leave',participant,session:callSession,callId}),keepalive:true}).catch(()=>{});endCall(false);});
+window.addEventListener('online',()=>{poll();heartbeat();});
 
 $('copy-code').onclick=async()=>{try{await navigator.clipboard.writeText(roomId);notice('Room code copied');}catch{prompt('Copy room code',roomId);}};
 for(const [a,b] of [['fs-back','back'],['fs-play','play'],['fs-forward','forward']]) $(a).onclick=()=>$(b).click();
-$('fs-back').hidden=$('fs-forward').hidden=!hostKey;
+$('fs-back').hidden=$('fs-forward').hidden=false;
 let overlayTimer;
 let touchingPlayer=false;
 function showOverlay(){const shell=$('player-shell');shell.classList.remove('idle');clearTimeout(overlayTimer);overlayTimer=setTimeout(()=>{if(!touchingPlayer) shell.classList.add('idle');},1000);}

@@ -3,13 +3,14 @@ import {readFile} from 'node:fs/promises';
 import {roomAPI} from './room-api.mjs';
 
 const files = {'/': ['index.html','text/html'], '/style.css': ['style.css','text/css'],
-  '/app.js': ['app.js','text/javascript'], '/mountains.jpg': ['mountains.jpg','image/jpeg']};
+  '/logo.svg':['logo.svg','image/svg+xml'], '/app.js': ['app.js','text/javascript'], '/mountains.jpg': ['mountains.jpg','image/jpeg']};
 const rooms = new Map();
 const expiry = 86400000;
 const store = {
   async create(code, hostKey, state) {
     const now = Date.now();
     for (const [id, row] of rooms) if (now - row.touched > expiry) rooms.delete(id);
+    if (rooms.has(code)) throw Object.assign(new Error('Room already exists'),{status:409});
     rooms.set(code, {hostKey, state, version: 0, touched: now});
   },
   async read(code) {
@@ -35,7 +36,7 @@ const server = createServer(async (req, res) => {
         let bytes = 0;
         for await (const chunk of req) {
           bytes += chunk.length;
-          if (bytes > 4096) { res.writeHead(413).end(); return; }
+          if (bytes > 48000) { res.writeHead(413).end(); return; }
           chunks.push(chunk);
         }
         options.body = Buffer.concat(chunks);

@@ -1,0 +1,9 @@
+# Frameclub V7
+
+Deploy backend and frontend together. V7 uses a new audio signaling protocol; start a fresh room and have everyone refresh their browser. Keep FRONTEND_ORIGIN=https://nikoai.tech, DATABASE_ID=frameclub, TABLE_ID=rooms and rows.read / rows.write permissions. No new columns or bucket needed. Appwrite cloud TablesDB transaction support is required; check Function logs for permission or transaction errors. The transaction routes use the dynamic function API key.
+
+Playback: all joined users can load, play, pause, stop, seek and skip. Latest accepted command wins. Volume and manual sync stay personal. Audio invitations are opt-in, microphone starts only after permission, mute disables the track, leave releases it. The mesh is limited to four participants. Calls use complete SDP instead of a short queue of individual ICE messages, and the client retries failed connections. Mobile audio autoplay may require tapping Enable audio.
+
+Optional TURN: a compatible TURN relay configured with coturn-style time-limited shared-secret authentication is recommended for different networks. Set TURN_URLS (comma-separated turn: or turns: URLs) and TURN_SHARED_SECRET in Appwrite Function settings; never include the shared secret in frontend code or GitHub. The backend returns one-hour temporary credentials to joined users. TURN is not provisioned by this update. This anonymous six-digit-code prototype is not strong authentication; restrict use to trusted participants and add authenticated access and rate limits before operating a public TURN relay. No guaranteed call connectivity on all networks.
+
+Run `node --test tests/room.test.mjs` with Node 22. This checks backend application logic with an in-memory store; not live Appwrite transactions, browser media, or real calls. Existing local development / Cloudflare files are retained but Appwrite is the deployment target. The frontend targets the existing Appwrite domain.

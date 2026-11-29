@@ -1,4 +1,5 @@
 
+import { createHmac } from 'node:crypto';
 import { roomAPI } from './room-api.mjs';
 
 export default async ({ req, res, log, error }) => {
@@ -69,7 +70,7 @@ export default async ({ req, res, log, error }) => {
         status: 'online',
         service: 'Frameclub API',
         message: 'Backend is working',
-        version: '3.0.0'
+        version: '7.0.0'
       }, 200, cors);
     }
 
@@ -115,12 +116,13 @@ export default async ({ req, res, log, error }) => {
     async function db(
       dbPath = '',
       dbMethod = 'GET',
-      body
+      body,
+      absolute = false
     ) {
 
       log(`Database request: ${dbMethod}`);
 
-      const response = await fetch(base + dbPath, {
+      const response = await fetch((absolute ? endpoint : base) + dbPath, {
         method: dbMethod,
         headers,
         body: body === undefined
@@ -155,10 +157,7 @@ export default async ({ req, res, log, error }) => {
             ? `${data.type || 'unknown_error'}: ${data.message || ''}`
             : String(data).slice(0, 500);
 
-        throw new Error(
-          `Database request failed: ` +
-          `${response.status} - ${details}`
-        );
+        throw Object.assign(new Error(`Database request failed: ${response.status} - ${details}`), {status:response.status});
       }
 
       return data;
@@ -237,25 +236,26 @@ export default async ({ req, res, log, error }) => {
 
       async update(code, version, state) {
 
-        const row = await this.read(code);
-
-        if (!row || row.version !== version) {
-          return false;
+        // Stage first, verify the current version, then commit. Appwrite detects
+        // concurrent changes after staging; retry with fresh state on conflict.
+        const tx = await db('/tablesdb/transactions','POST',{ttl:60},true);
+        const txPath='/tablesdb/transactions/'+encodeURIComponent(tx.$id);
+        let committed=false;
+        try {
+          await db('/'+encodeURIComponent(code),'PATCH',{
+            data:{state:JSON.stringify(state),version:version+1,touched:Date.now()},transactionId:tx.$id
+          });
+          const row=await this.read(code);
+          if (!row || row.version!==version) return false;
+          await db(txPath,'PATCH',{commit:true},true);
+          committed=true;
+          return true;
+        } catch(e) {
+          if(e.status===409) return false;
+          throw e;
+        } finally {
+          if(!committed) await db(txPath,'PATCH',{rollback:true},true).catch(()=>{});
         }
-
-        await db(
-          '/' + encodeURIComponent(code),
-          'PATCH',
-          {
-            data: {
-              state: JSON.stringify(state),
-              version: version + 1,
-              touched: Date.now()
-            }
-          }
-        );
-
-        return true;
       }
     };
 
@@ -267,6 +267,8 @@ export default async ({ req, res, log, error }) => {
       path,
       'https://frameclub.invalid'
     );
+    if (req.query?.participant) url.searchParams.set('participant',req.query.participant);
+    else if(req.queryString) url.search = req.queryString;
 
     const options = {
       method,
@@ -279,6 +281,20 @@ export default async ({ req, res, log, error }) => {
       options.body =
         req.bodyText ||
         JSON.stringify(req.bodyJson || {});
+    }
+
+    // Optional coturn-style shared secret. Never send the secret to browsers.
+    if (method==='GET' && /^\/api\/rooms\/[^/]+\/ice$/.test(url.pathname)) {
+      const code=url.pathname.split('/')[3];
+      const row=await store.read(code);
+      const id=url.searchParams.get('participant');
+      if(!row?.state.participants?.[id]) return res.json({error:'Join the room first.'},403,cors);
+      const urls=(process.env.TURN_URLS||'').split(',').map(v=>v.trim()).filter(v=>/^turns?:/.test(v));
+      const secret=process.env.TURN_SHARED_SECRET;
+      if(!urls.length||!secret) return res.json({iceServers:[]},200,cors);
+      const username=`${Math.floor(Date.now()/1000)+3600}:${id}`;
+      const credential=createHmac('sha1',secret).update(username).digest('base64');
+      return res.json({iceServers:[{urls,username,credential}]},200,cors);
     }
 
     const result = await roomAPI(
